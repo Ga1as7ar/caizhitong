@@ -1,0 +1,8 @@
+html, body, #root { height: 100%; margin: 0; }
+body { -webkit-font-smoothing: antialiased; background: #f5f7fa; }
+@media (max-width: 768px) {
+  .ant-pro-page-container-children-container { padding-inline: 8px !important; }
+  /* 小屏顶栏: 隐藏“新手”文字与用户名, 仅保留开关与头像 */
+  .czt-hide-mobile { display: none !important; }
+  .ant-pro-global-header-header-actions-avatar > div > span:not(.ant-avatar) { display: none; }
+}

@@ -1,0 +1,76 @@
+/* ---------- 扫码器 ---------- */
+.scanner { width: 100%; }
+.preview {
+  position: relative;
+  width: 100%;
+  background: #000;
+  border-radius: 12px;
+  overflow: hidden;
+  transition: box-shadow 0.2s;
+}
+.flash { box-shadow: 0 0 0 4px #52c41a inset; }
+.video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.overlay {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+.frame {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: min(62%, 240px); aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: 12px;
+  box-shadow: 0 0 0 2000px rgba(0, 0, 0, 0.25);
+  pointer-events: none;
+  overflow: hidden;
+}
+.laser {
+  position: absolute; left: 6%; right: 6%; height: 2px;
+  background: linear-gradient(90deg, transparent, #52c41a, transparent);
+  animation: laser 2s ease-in-out infinite;
+}
+@keyframes laser { 0% { top: 8%; } 50% { top: 90%; } 100% { top: 8%; } }
+.toolbar {
+  position: absolute; right: 8px; bottom: 8px;
+  display: flex; gap: 8px;
+}
+.camSelect { position: absolute; left: 8px; top: 8px; max-width: 60%; opacity: 0.85; }
+
+/* ---------- 购物车 ---------- */
+.cartLine {
+  background: #fff;
+  border: 1px solid #f0f0f0;
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin-bottom: 8px;
+  transition: background 0.4s, border-color 0.2s;
+}
+.cartLineHit { background: #f6ffed; border-color: #b7eb8f; }
+.cartLineError { border-color: #ff4d4f; background: #fff1f0; }
+.cartHead { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+.cartName { font-weight: 600; font-size: 15px; line-height: 1.4; word-break: break-all; }
+.cartRow { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+
+/* ---------- 移动端底部固定栏 ---------- */
+.bottomBar {
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  background: #fff;
+  border-top: 1px solid #f0f0f0;
+  box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.06);
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+  margin: 12px -12px 0;
+  border-radius: 12px 12px 0 0;
+}
+.usageTags { display: flex; flex-wrap: nowrap; gap: 6px; margin: 0 0 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.usageTags::-webkit-scrollbar { display: none; }
+.usageTags :global(.ant-tag) { font-size: 13px; padding: 3px 10px; cursor: pointer; margin: 0; flex: none; border: 1px solid #d9d9d9; border-radius: 14px; }
+.usageTags :global(.ant-tag-checkable-checked) { border-color: #1677ff; }
+
+.mobileCard { max-width: 720px; margin: 0 auto; }
+@media (max-width: 576px) {
+  .mobileCard :global(.ant-card-body) { padding: 12px; }
+}

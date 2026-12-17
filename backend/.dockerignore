@@ -1,0 +1,9 @@
+target/
+backups/
+data/
+logs/
+*.iml
+.idea/
+.vscode/
+Dockerfile
+.dockerignore

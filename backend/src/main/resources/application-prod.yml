@@ -1,0 +1,10 @@
+springdoc:
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+logging:
+  file:
+    name: /app/logs/caizhitong.log
+  logback:
+    rollingpolicy:
+      max-history: 30
+      max-file-size: 50MB

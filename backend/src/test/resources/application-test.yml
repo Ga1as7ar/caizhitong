@@ -1,0 +1,16 @@
+czt:
+  jwt:
+    secret: test-secret-test-secret-test-secret-0123456789
+  backup:
+    dir: ${java.io.tmpdir}/czt-test-backups
+    cron: "-"
+  alert:
+    scan-cron: "-"
+  # 测试: MinIO 指向不可达端口, 验证启动探测失败后降级到本地目录
+  minio:
+    endpoint: http://127.0.0.1:1
+  storage:
+    local-dir: ${java.io.tmpdir}/czt-test-files
+logging:
+  level:
+    com.caizhitong: INFO

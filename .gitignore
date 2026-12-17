@@ -1,0 +1,34 @@
+# Java
+backend/target/
+*.class
+*.log
+backend/backups/
+backend/data/
+# Node
+node_modules/
+frontend/dist/
+frontend/dev-dist/
+*.tsbuildinfo
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+# Env
+.env
+deploy/.env
+deploy/data/
+deploy/certs/*.key
+deploy/certs/*.pem
+deploy/certs/*.crt
+# DevOps 产物
+loadtest/results/
+deploy/certs/*.srl
+deploy/seed/expected_fund_summary.meta.json
+deploy/templates/*
+deploy/fonts/*
+!deploy/templates/README.md
+!deploy/fonts/README.md
+__pycache__/
+*.pyc
+deploy/seed/expected_fund_summary.csv

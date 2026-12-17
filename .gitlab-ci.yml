@@ -1,0 +1,264 @@
+# =====================================================================
+# 材智通 GitLab CI/CD
+#   流水线: test → build → image → deploy(手动)
+#   push 任意分支: 运行后端/前端测试与构建; 默认分支与 tag 额外构建并推送镜像; 部署需手动触发。
+#   Runner 要求: Docker executor, 且允许 privileged (docker:dind 供 Testcontainers 与镜像构建使用)。
+#     /etc/gitlab-runner/config.toml → [runners.docker] privileged = true
+#   需要的 CI/CD 变量 (Settings → CI/CD → Variables):
+#     DEPLOY_HOST / DEPLOY_USER / DEPLOY_SSH_KEY(File 类型) / DEPLOY_PATH   — 仅 deploy 阶段需要
+#     MAVEN_MIRROR_URL / NPM_REGISTRY                                      — 可选, 校园网加速
+# =====================================================================
+
+stages:
+  - test
+  - build
+  - image
+  - deploy
+
+variables:
+  # ---- Maven ----
+  MAVEN_OPTS: "-Dmaven.repo.local=$CI_PROJECT_DIR/.m2/repository -Dorg.slf4j.simpleLogger.log.org.apache.maven.cli.transfer.Slf4jMavenTransferListener=WARN"
+  MAVEN_CLI_OPTS: "-B -ntp --fail-at-end"
+  # ---- pnpm ----
+  PNPM_STORE_DIR: "$CI_PROJECT_DIR/.pnpm-store"
+  # ---- Docker-in-Docker (Testcontainers + 镜像构建) ----
+  DOCKER_HOST: "tcp://docker:2375"
+  DOCKER_TLS_CERTDIR: ""
+  DOCKER_DRIVER: overlay2
+  # Testcontainers 在 dind 中访问容器端口需走 docker 服务主机名
+  TESTCONTAINERS_HOST_OVERRIDE: "docker"
+  # GitLab 共享 Runner 上 Ryuk 常因权限/网络无法启动; 每个 Job 结束 dind 会整体销毁, 无需 Ryuk 清理
+  TESTCONTAINERS_RYUK_DISABLED: "true"
+  # ---- 镜像 ----
+  BACKEND_IMAGE: "$CI_REGISTRY_IMAGE/backend"
+  FRONTEND_IMAGE: "$CI_REGISTRY_IMAGE/frontend"
+  TZ: "Asia/Shanghai"
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH
+    - if: $CI_COMMIT_TAG
+
+# ---------------------------------------------------------------- 模板
+.backend-changes: &backend-changes
+  - backend/**/*
+  - .gitlab-ci.yml
+
+.frontend-changes: &frontend-changes
+  - frontend/**/*
+  - .gitlab-ci.yml
+
+.maven-cache: &maven-cache
+  key:
+    files: [backend/pom.xml]
+    prefix: m2
+  paths: [.m2/repository]
+
+.pnpm-cache: &pnpm-cache
+  key:
+    files: [frontend/pnpm-lock.yaml]
+    prefix: pnpm
+  paths: [.pnpm-store]
+
+.node-setup: &node-setup
+  - corepack enable
+  - corepack prepare pnpm@11 --activate
+  - pnpm config set store-dir "$PNPM_STORE_DIR"
+  - if [ -n "$NPM_REGISTRY" ]; then pnpm config set registry "$NPM_REGISTRY"; fi
+
+# ================================================================ test
+backend:test:
+  stage: test
+  image: maven:3.9-eclipse-temurin-21
+  services:
+    - name: docker:27-dind
+      alias: docker
+      command: ["--tls=false"]
+  cache: *maven-cache
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: *backend-changes
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - cd backend
+    # 等待 dind 就绪 (最多 30s)
+    - for i in $(seq 1 30); do (echo > /dev/tcp/docker/2375) 2>/dev/null && break; sleep 1; done
+  script:
+    # verify = 编译 + 单元测试 + Testcontainers 集成测试(PostgreSQL 15) + 打包
+    - mvn $MAVEN_CLI_OPTS verify
+  after_script:
+    - ls backend/target/*.jar 2>/dev/null || true
+  coverage: '/Total.*?([0-9]{1,3})%/'
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      junit:
+        - backend/target/surefire-reports/TEST-*.xml
+        - backend/target/failsafe-reports/TEST-*.xml
+    paths:
+      - backend/target/caizhitong-server.jar
+      - backend/target/surefire-reports/
+
+frontend:test:
+  stage: test
+  image: node:22-alpine
+  cache: *pnpm-cache
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: *frontend-changes
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - cd frontend
+    - *node-setup
+    - pnpm install --frozen-lockfile
+  script:
+    - pnpm typecheck
+    - pnpm lint
+    # vitest 输出 JUnit 报告供 GitLab 展示
+    - pnpm exec vitest run --reporter=default --reporter=junit --outputFile.junit=junit.xml
+  artifacts:
+    when: always
+    expire_in: 7 days
+    reports:
+      junit: frontend/junit.xml
+
+devops:lint:
+  stage: test
+  image: docker:27
+  services:
+    - name: docker:27-dind
+      alias: docker
+      command: ["--tls=false"]
+  rules:
+    - changes: [deploy/**/*, loadtest/**/*, docs/tools/**/*, Makefile, .gitlab-ci.yml]
+  before_script:
+    - apk add --no-cache bash python3 make
+  script:
+    - bash -n deploy/certs/gen-self-signed.sh deploy/backup/backup.sh deploy/backup/restore.sh loadtest/run.sh
+    - python3 -m py_compile deploy/seed/seed.py deploy/seed/verify_report.py docs/tools/gen_db_dict.py
+    - POSTGRES_PASSWORD=x MINIO_SECRET_KEY=x docker compose -f deploy/docker-compose.yml --env-file deploy/.env.example config -q
+    - docker compose -f deploy/docker-compose.dev.yml config -q
+    # 数据库字典须与迁移脚本同步
+    - python3 docs/tools/gen_db_dict.py --output /tmp/dict.md
+    - grep -v '生成时间' /tmp/dict.md > /tmp/a.md && grep -v '生成时间' docs/数据库字典.md > /tmp/b.md
+    - diff /tmp/a.md /tmp/b.md || (echo "数据库字典未更新, 请执行 make docs" && exit 1)
+
+# ================================================================ build
+frontend:build:
+  stage: build
+  image: node:22-alpine
+  cache:
+    <<: *pnpm-cache
+    policy: pull
+  needs:
+    - job: frontend:test
+      optional: true
+  rules:
+    - if: $CI_COMMIT_TAG
+    - changes: *frontend-changes
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  before_script:
+    - cd frontend
+    - *node-setup
+    - pnpm install --frozen-lockfile
+  script:
+    - pnpm build
+  artifacts:
+    expire_in: 7 days
+    paths:
+      - frontend/dist/
+
+# ================================================================ image
+.image-build: &image-build
+  stage: image
+  image: docker:27
+  services:
+    - name: docker:27-dind
+      alias: docker
+      command: ["--tls=false"]
+  variables:
+    DOCKER_BUILDKIT: "1"
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  rules:
+    - if: $CI_COMMIT_TAG
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    # 其他分支可手动构建镜像用于联调
+    - if: $CI_COMMIT_BRANCH
+      when: manual
+      allow_failure: true
+
+backend:image:
+  <<: *image-build
+  needs:
+    - job: backend:test
+      optional: true
+  script:
+    - docker pull "$BACKEND_IMAGE:latest" || true
+    - >
+      docker build --cache-from "$BACKEND_IMAGE:latest"
+      --build-arg BUILDKIT_INLINE_CACHE=1
+      --build-arg MAVEN_MIRROR_URL="${MAVEN_MIRROR_URL:-}"
+      --label org.opencontainers.image.revision="$CI_COMMIT_SHA"
+      --label org.opencontainers.image.source="$CI_PROJECT_URL"
+      -t "$BACKEND_IMAGE:$CI_COMMIT_SHORT_SHA" backend/
+    - docker push "$BACKEND_IMAGE:$CI_COMMIT_SHORT_SHA"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$BACKEND_IMAGE:$CI_COMMIT_SHORT_SHA" "$BACKEND_IMAGE:latest" && docker push "$BACKEND_IMAGE:latest"
+      fi
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        docker tag "$BACKEND_IMAGE:$CI_COMMIT_SHORT_SHA" "$BACKEND_IMAGE:$CI_COMMIT_TAG" && docker push "$BACKEND_IMAGE:$CI_COMMIT_TAG"
+      fi
+
+frontend:image:
+  <<: *image-build
+  needs:
+    - job: frontend:test
+      optional: true
+  script:
+    - docker pull "$FRONTEND_IMAGE:latest" || true
+    - >
+      docker build --cache-from "$FRONTEND_IMAGE:latest"
+      --build-arg BUILDKIT_INLINE_CACHE=1
+      --build-arg NPM_REGISTRY="${NPM_REGISTRY:-}"
+      --label org.opencontainers.image.revision="$CI_COMMIT_SHA"
+      -t "$FRONTEND_IMAGE:$CI_COMMIT_SHORT_SHA" frontend/
+    - docker push "$FRONTEND_IMAGE:$CI_COMMIT_SHORT_SHA"
+    - |
+      if [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ]; then
+        docker tag "$FRONTEND_IMAGE:$CI_COMMIT_SHORT_SHA" "$FRONTEND_IMAGE:latest" && docker push "$FRONTEND_IMAGE:latest"
+      fi
+      if [ -n "$CI_COMMIT_TAG" ]; then
+        docker tag "$FRONTEND_IMAGE:$CI_COMMIT_SHORT_SHA" "$FRONTEND_IMAGE:$CI_COMMIT_TAG" && docker push "$FRONTEND_IMAGE:$CI_COMMIT_TAG"
+      fi
+
+# ================================================================ deploy (手动)
+deploy:staging:
+  stage: deploy
+  image: alpine:3.20
+  needs: [backend:image, frontend:image]
+  environment:
+    name: staging
+    url: https://$DEPLOY_HOST:8443
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $DEPLOY_HOST
+      when: manual
+    - if: $CI_COMMIT_TAG && $DEPLOY_HOST
+      when: manual
+  before_script:
+    - apk add --no-cache openssh-client
+    - chmod 600 "$DEPLOY_SSH_KEY"
+    - mkdir -p ~/.ssh && ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts
+  script:
+    # 服务器上已按《部署说明》准备好 $DEPLOY_PATH/deploy/.env 与证书; 这里只切换镜像版本并滚动更新
+    - |
+      ssh -i "$DEPLOY_SSH_KEY" "$DEPLOY_USER@$DEPLOY_HOST" "set -e
+        cd $DEPLOY_PATH/deploy
+        echo '$CI_REGISTRY_PASSWORD' | docker login -u '$CI_REGISTRY_USER' --password-stdin '$CI_REGISTRY'
+        sed -i 's#^REGISTRY_PREFIX=.*#REGISTRY_PREFIX=$CI_REGISTRY_IMAGE#; s#^IMAGE_TAG=.*#IMAGE_TAG=$CI_COMMIT_SHORT_SHA#' .env
+        docker compose pull backend frontend
+        docker compose up -d --no-build --wait backend frontend
+        docker image prune -f"

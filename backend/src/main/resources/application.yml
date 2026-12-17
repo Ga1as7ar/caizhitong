@@ -1,0 +1,149 @@
+server:
+  port: ${SERVER_PORT:8080}
+  shutdown: graceful
+  forward-headers-strategy: framework
+  compression:
+    enabled: true
+    mime-types: application/json,text/plain,text/csv
+    min-response-size: 2048
+  tomcat:
+    threads:
+      max: 200
+      min-spare: 20
+    accept-count: 200
+    max-connections: 4096
+
+spring:
+  application:
+    name: caizhitong-server
+  profiles:
+    active: ${SPRING_PROFILES_ACTIVE:dev}
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  threads:
+    virtual:
+      # JDK 21 下虚拟线程在 synchronized(HikariCP/JDBC 驱动内部)阻塞时会 pin 住载体线程,
+      # 高并发时持有连接/事务的线程可能拿不到载体线程, 造成连接池饥饿与锁持有时间暴涨(压测实测)。
+      # 因此默认使用平台线程池(Tomcat 200 线程); 升级到 JDK 24+ 后可改为 true。
+      enabled: ${CZT_VIRTUAL_THREADS:false}
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5433/caizhitong}
+    username: ${DB_USER:caizhitong}
+    password: ${DB_PASSWORD:caizhitong}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX:30}
+      # 固定大小连接池(HikariCP 官方建议): 突发流量时不必现建连接(新建 PG 连接需 fork 进程, 数十毫秒)
+      minimum-idle: ${DB_POOL_MAX:30}
+      # 等待连接的上限。5s 在宿主机 CPU 抖动/检查点 IO 尖峰时偶发超时(压测 59 万请求中 40 次),
+      # 放宽到 10s: 宁可慢一点也不让用户的领用失败; 仍远小于 Nginx 180s 超时
+      connection-timeout: ${DB_POOL_TIMEOUT_MS:10000}
+      max-lifetime: 1800000
+      pool-name: czt-hikari
+      data-source-properties:
+        reWriteBatchedInserts: true
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    baseline-on-migrate: true
+  jackson:
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+    serialization:
+      write-dates-as-timestamps: false
+      write-bigdecimal-as-plain: true
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+  mail:
+    host: ${MAIL_HOST:localhost}
+    port: ${MAIL_PORT:1025}
+    username: ${MAIL_USERNAME:}
+    password: ${MAIL_PASSWORD:}
+    default-encoding: UTF-8
+    properties:
+      mail.smtp.auth: ${MAIL_SMTP_AUTH:false}
+      mail.smtp.starttls.enable: ${MAIL_STARTTLS:false}
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+  cache:
+    type: caffeine
+    caffeine:
+      spec: maximumSize=2000,expireAfterWrite=60s
+
+mybatis-plus:
+  configuration:
+    map-underscore-to-camel-case: true
+    default-enum-type-handler: org.apache.ibatis.type.EnumTypeHandler
+    cache-enabled: false
+  global-config:
+    banner: false
+    db-config:
+      id-type: auto
+      logic-delete-field: deleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+  type-handlers-package: com.caizhitong.common.config
+
+czt:
+  jwt:
+    secret: ${CZT_JWT_SECRET:caizhitong-dev-secret-please-change-me-0123456789}
+    access-ttl: ${CZT_JWT_ACCESS_TTL:2h}
+    refresh-ttl: ${CZT_JWT_REFRESH_TTL:7d}
+    issuer: caizhitong
+  cors:
+    allowed-origins: ${CZT_CORS_ORIGINS:http://localhost:5173,http://127.0.0.1:5173}
+  mail:
+    from: ${MAIL_FROM:caizhitong@localhost}
+  minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    bucket: ${MINIO_BUCKET:caizhitong}
+  storage:
+    # MinIO 不可用时回退到本地目录
+    local-dir: ${STORAGE_LOCAL_DIR:./data/files}
+  report:
+    # 外部模板目录(可覆盖 classpath:templates/report 下同名文件, 财务模板变更时直接替换)
+    template-dir: ${REPORT_TEMPLATE_DIR:}
+    # PDF 中文字体(TTF/OTF), 为空时使用 classpath:fonts/ 下内置字体
+    font-path: ${REPORT_FONT_PATH:}
+  backup:
+    dir: ${BACKUP_DIR:./backups}
+    cron: ${BACKUP_CRON:0 30 2 * * *}
+    retain-days: ${BACKUP_RETAIN_DAYS:30}
+  alert:
+    scan-cron: ${ALERT_SCAN_CRON:0 0 8 * * *}
+  ldap:
+    enabled: ${LDAP_ENABLED:false}
+    url: ${LDAP_URL:ldap://localhost:389}
+    base-dn: ${LDAP_BASE_DN:dc=school,dc=edu,dc=cn}
+    user-dn-pattern: ${LDAP_USER_DN_PATTERN:uid={0},ou=people}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  health:
+    mail:
+      enabled: false
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: when-authorized
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    persist-authorization: true
+
+logging:
+  pattern:
+    level: "%5p [%X{traceId:-}]"
+  level:
+    root: INFO
+    com.caizhitong: INFO

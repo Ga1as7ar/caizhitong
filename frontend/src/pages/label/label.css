@@ -1,0 +1,62 @@
+/* ===== 标签样张(屏幕预览与打印共用) ===== */
+.czt-label {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 2mm;
+  padding: 2mm 3mm;
+  overflow: hidden;
+  background: #fff;
+  color: #000;
+  font-family: -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+.czt-label__qr { flex: none; display: flex; }
+.czt-label__qr svg { width: 100%; height: 100%; }
+.czt-label__text { flex: 1; min-width: 0; line-height: 1.25; }
+.czt-label__name { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.czt-label__line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.czt-label__brand { color: #555; }
+
+/* 屏幕预览: 用 mm 尺寸并整体缩放展示 */
+.czt-label-preview-sheet {
+  display: grid;
+  background: #fff;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12);
+  margin: 0 auto;
+  transform-origin: top left;
+}
+.czt-label-preview-sheet .czt-label { outline: 1px dashed #d9d9d9; }
+
+/* 版式示意图 */
+.czt-layout-thumb {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+  background: #fafafa;
+  border: 1px solid #e5e5e5;
+  border-radius: 4px;
+}
+.czt-layout-thumb > i { display: block; background: #bae0ff; border-radius: 1px; }
+
+/* ===== 打印 ===== */
+.czt-label-print-root { display: none; }
+
+/* 仅在标签页点击“浏览器打印”时(body 带 czt-printing-labels)生效, 不影响其他页面打印 */
+@media print {
+  @page { margin: 0; }
+  body.czt-printing-labels { background: #fff !important; height: auto !important; }
+  body.czt-printing-labels > *:not(.czt-label-print-root) { display: none !important; }
+  body.czt-printing-labels .czt-label-print-root { display: block !important; }
+  .czt-label-print-page {
+    display: grid;
+    width: 210mm;
+    height: 297mm;
+    box-sizing: border-box;
+    page-break-after: always;
+    break-after: page;
+    overflow: hidden;
+  }
+  .czt-label-print-page:last-child { page-break-after: auto; break-after: auto; }
+  .czt-label-print-root.thermal .czt-label-print-page { width: 50mm; height: 30mm; }
+  .czt-label { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}

@@ -1,0 +1,250 @@
+# =====================================================================
+# 材智通 —— 单机一键部署 (Docker Compose)
+#   用法:
+#     cd deploy
+#     ./certs/gen-self-signed.sh          # 生成 HTTPS 自签证书(含局域网 IP)
+#     cp .env.example .env && vi .env      # 修改密码/密钥
+#     docker compose up -d --build
+#   访问: https://<本机IP>:8443   (HTTP 8088 自动跳转 HTTPS)
+#   邮件捕获(演示): http://localhost:8025   MinIO 控制台: http://localhost:9101
+# 说明: 宿主机端口均可在 .env 中调整, 默认值避开本机常用端口 3000/5173/5432/8080 等。
+# =====================================================================
+name: caizhitong
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "20m"
+    max-file: "5"
+
+services:
+  # ------------------------------------------------------------ 数据库
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-caizhitong}
+      POSTGRES_USER: ${POSTGRES_USER:-caizhitong}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      TZ: Asia/Shanghai
+      PGTZ: Asia/Shanghai
+    command:
+      - postgres
+      - -c
+      - max_connections=${PG_MAX_CONNECTIONS:-200}
+      - -c
+      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
+      - -c
+      - timezone=Asia/Shanghai
+      - -c
+      - log_min_duration_statement=500
+      # SQL 级性能观测(运维可 SELECT * FROM pg_stat_statements ORDER BY total_exec_time DESC)
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - pg_stat_statements.track=top
+      # ---- 性能参数(单机 4~8G 内存场景, 可通过 .env 覆盖) ----
+      - -c
+      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-2GB}
+      - -c
+      - work_mem=${PG_WORK_MEM:-16MB}
+      - -c
+      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-256MB}
+      - -c
+      - random_page_cost=1.1
+      # 组提交: 高并发时让同时提交的事务共享一次 WAL fsync(不降低持久性)
+      - -c
+      - commit_delay=${PG_COMMIT_DELAY:-200}
+      - -c
+      - commit_siblings=5
+      - -c
+      - wal_buffers=16MB
+      - -c
+      - max_wal_size=${PG_MAX_WAL_SIZE:-2GB}
+      # 检查点平滑写入, 降低写盘尖峰对在线请求的影响
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - checkpoint_completion_target=0.9
+      # OLTP 短查询无需 JIT 编译(JIT 启动开销常大于收益)
+      - -c
+      - jit=off
+    shm_size: ${PG_SHM_SIZE:-256mb}
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+    ports:
+      # 仅绑定本机回环, 便于运维使用 psql/备份脚本; 不对局域网暴露
+      - "127.0.0.1:${POSTGRES_HOST_PORT:-5433}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+    logging: *default-logging
+
+  # ------------------------------------------------------------ 对象存储
+  # 说明: MinIO 官方已停止在 Docker Hub 发布免费社区版镜像(且国内镜像站常 403),
+  #       默认使用社区持续构建的 pgsty/minio、pgsty/mc (与官方二进制一致)。
+  #       可在 .env 中通过 MINIO_IMAGE / MINIO_MC_IMAGE 换成校内私有仓库或 minio/minio 固定版本。
+  minio:
+    image: ${MINIO_IMAGE:-pgsty/minio:latest}
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:?请在 .env 中设置 MINIO_SECRET_KEY}
+      TZ: Asia/Shanghai
+    volumes:
+      - minio-data:/data
+    ports:
+      - "127.0.0.1:${MINIO_API_HOST_PORT:-9100}:9000"
+      - "${MINIO_CONSOLE_HOST_PORT:-9101}:9001"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    logging: *default-logging
+
+  # 一次性容器: 创建存储桶(幂等), 完成后退出
+  minio-init:
+    image: ${MINIO_MC_IMAGE:-pgsty/mc:latest}
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY}
+      MINIO_BUCKET: ${MINIO_BUCKET:-caizhitong}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        mc alias set czt http://minio:9000 "$${MINIO_ACCESS_KEY}" "$${MINIO_SECRET_KEY}"
+        mc mb --ignore-existing "czt/$${MINIO_BUCKET}"
+        mc anonymous set none "czt/$${MINIO_BUCKET}"
+        echo "bucket $${MINIO_BUCKET} ready"
+    restart: "no"
+    logging: *default-logging
+
+  # ------------------------------------------------------------ 邮件捕获(开发/演示)
+  # 生产环境请在 .env 中把 MAIL_HOST 指向学校 SMTP, 并可用 `--scale mailpit=0` 或 profiles 关闭
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    environment:
+      TZ: Asia/Shanghai
+      MP_MAX_MESSAGES: 5000
+    ports:
+      - "${MAILPIT_UI_HOST_PORT:-8025}:8025"
+      - "127.0.0.1:${MAILPIT_SMTP_HOST_PORT:-1025}:1025"
+    logging: *default-logging
+
+  # ------------------------------------------------------------ 后端
+  backend:
+    image: ${REGISTRY_PREFIX:-caizhitong}/backend:${IMAGE_TAG:-latest}
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+      args:
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
+        INSTALL_CJK_FONT: ${INSTALL_CJK_FONT:-false}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 以下为容器内固定值(覆盖 .env 中的同名项), 其余变量见 .env.example
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-prod}
+      SERVER_PORT: 8080
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-caizhitong}
+      DB_USER: ${POSTGRES_USER:-caizhitong}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      MINIO_ENDPOINT: http://minio:9000
+      BACKUP_DIR: /app/backups
+      STORAGE_LOCAL_DIR: /app/data/files
+      # 内置备份任务使用 pg_dump 时读取的连接参数
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-caizhitong}
+      PGUSER: ${POSTGRES_USER:-caizhitong}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      TZ: Asia/Shanghai
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=75 -XX:InitialRAMPercentage=50 -XX:+UseG1GC -XX:+ExitOnOutOfMemoryError -Duser.timezone=Asia/Shanghai -Dfile.encoding=UTF-8}
+    volumes:
+      - ./data/backups:/app/backups
+      - ./data/logs:/app/logs
+      - ./data/files:/app/data/files
+      # 财务报表模板外部覆盖目录 / 中文字体目录 (只读)
+      - ./templates:/app/templates:ro
+      - ./fonts:/app/fonts:ro
+    expose:
+      - "8080"
+    # 如需绕过 Nginx 直接调试后端, 取消下行注释 (仅本机)
+    # ports: ["127.0.0.1:18080:8080"]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health/readiness || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
+    deploy:
+      resources:
+        limits:
+          memory: ${BACKEND_MEM_LIMIT:-2g}
+    stop_grace_period: 30s
+    logging: *default-logging
+
+  # ------------------------------------------------------------ 前端 + Nginx (HTTPS 终结)
+  frontend:
+    image: ${REGISTRY_PREFIX:-caizhitong}/frontend:${IMAGE_TAG:-latest}
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+      args:
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+    restart: unless-stopped
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      TZ: Asia/Shanghai
+      BACKEND_UPSTREAM: backend:8080
+      HTTPS_PUBLIC_PORT: ${HTTPS_HOST_PORT:-8443}
+      SERVER_NAME: ${SERVER_NAME:-_}
+    ports:
+      - "${HTTP_HOST_PORT:-8088}:80"
+      - "${HTTPS_HOST_PORT:-8443}:443"
+    volumes:
+      - ./certs:/etc/nginx/certs
+      - ./data/nginx-logs:/var/log/nginx
+    logging: *default-logging
+
+  # ------------------------------------------------------------ 压测 (按需: docker compose --profile loadtest run --rm k6)
+  k6:
+    image: grafana/k6:latest
+    profiles: ["loadtest"]
+    network_mode: host
+    working_dir: /scripts
+    volumes:
+      - ../loadtest:/scripts:ro
+      - ./data/loadtest:/results
+    environment:
+      BASE_URL: ${LOADTEST_BASE_URL:-https://localhost:8443}
+      K6_INSECURE_SKIP_TLS_VERIFY: "true"
+    entrypoint: ["k6"]
+    command: ["run", "--summary-export=/results/summary.json", "/scripts/scan-outbound.js"]
+
+volumes:
+  pg-data:
+  minio-data:
